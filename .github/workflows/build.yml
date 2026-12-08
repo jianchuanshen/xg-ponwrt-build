@@ -1,0 +1,126 @@
+name: build-ponwrt-xg040gmd
+
+on:
+  workflow_dispatch:
+    inputs:
+      ponwrt_ref:
+        description: "pbs05/ponwrt commit (or ref) to build"
+        required: true
+        default: "f6977f2947eb355b106470354feae3d14868fbdd"
+      ref_label:
+        description: "label used in the artifact name"
+        required: false
+        default: "locked-f6977f29"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Check out this build repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+            python3-setuptools rsync swig unzip zlib1g-dev file wget curl
+
+      - name: Clone ponwrt at the pinned ref
+        run: |
+          git clone https://github.com/pbs05/ponwrt.git src
+          git -C src checkout "${{ inputs.ponwrt_ref }}"
+          git -C src rev-parse HEAD
+
+      - name: Feeds
+        working-directory: src
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Apply config seed, LAN overlay and board.d default
+        working-directory: src
+        run: |
+          cp ../config.seed .config
+          # CI-only, output-neutral: compiler cache for faster iterations.
+          echo 'CONFIG_CCACHE=y' >> .config
+          mkdir -p files
+          cp -r ../overlay/* files/
+          # Primary LAN-default mechanism (mirrors the accepted build):
+          # patch the airoha board.d lan ipaddr to 192.168.63.1.
+          f=$(grep -rl 'ucidef_set_interface' target/linux/airoha --include='02_network' | head -1)
+          echo "board.d file: $f"
+          grep -n 'ucidef_set_interface' "$f" || true
+          sed -i -E 's/(ucidef_set_interface "lan" ipaddr ")[0-9.]+(")/\1192.168.63.1\2/' "$f" || true
+          grep -n '192.168' "$f" || true
+          make defconfig
+
+      - name: Config acceptance gate (must-stay-=y set)
+        working-directory: src
+        run: |
+          fail=0
+          for p in kmod-airoha-pon-frontend kmod-airoha-xpon airoha-ponctl \
+                   airoha-pond airoha-pon-debug luci-app-pon \
+                   kmod-airoha-en7572 kmod-phy-airoha-en8811h \
+                   airoha-en8811h-firmware luci-theme-bootstrap; do
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config || { echo "MISSING =y: $p"; fail=1; }
+          done
+          grep -q '^CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi=y' .config \
+            || { echo "target device not selected"; fail=1; }
+          if grep -q '^CONFIG_PACKAGE_.*zh-cn=y' .config; then
+            echo "a zh-cn package is enabled"; fail=1
+          fi
+          [ "$fail" -eq 0 ] && echo "config gate PASS" || exit 1
+
+      - name: Cache downloads and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/dl
+            src/.ccache
+          key: ponwrt-${{ inputs.ponwrt_ref }}-${{ hashFiles('config.seed') }}
+          restore-keys: |
+            ponwrt-${{ inputs.ponwrt_ref }}-
+            ponwrt-
+
+      - name: Build
+        working-directory: src
+        run: |
+          export CCACHE_DIR="$PWD/.ccache"
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Manifest acceptance and hashes
+        working-directory: src/bin/targets/airoha/an7581
+        run: |
+          m=$(ls ./*.manifest)
+          echo "manifest: $m"
+          for p in kmod-airoha-pon-frontend kmod-airoha-xpon airoha-ponctl \
+                   airoha-pond airoha-pon-debug luci-app-pon \
+                   kmod-airoha-en7572 kmod-phy-airoha-en8811h \
+                   airoha-en8811h-firmware; do
+            grep -q "^${p} " "$m" || { echo "MANIFEST MISSING: $p"; exit 1; }
+          done
+          if grep -q 'zh-cn' "$m"; then echo "MANIFEST contains zh-cn"; exit 1; fi
+          echo "manifest gate PASS"
+          sha256sum ./*squashfs-sysupgrade.itb ./*initramfs-recovery.itb ./*.manifest
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-xg040gmd-${{ inputs.ref_label }}
+          path: |
+            src/bin/targets/airoha/an7581/*squashfs-sysupgrade.itb
+            src/bin/targets/airoha/an7581/*initramfs-recovery.itb
+            src/bin/targets/airoha/an7581/*.manifest
+            src/bin/targets/airoha/an7581/sha256sums
+            src/.config
+          retention-days: 90
+          if-no-files-found: error
