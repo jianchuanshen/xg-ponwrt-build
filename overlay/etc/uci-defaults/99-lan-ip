@@ -1,0 +1,7 @@
+#!/bin/sh
+# Fallback for the default LAN address (primary mechanism is the board.d
+# patch applied in the workflow). Mirrors files/etc/uci-defaults/99-lan-ip
+# from the accepted 2026-11-23 build.
+uci -q set network.lan.ipaddr='192.168.63.1'
+uci -q commit network
+exit 0
