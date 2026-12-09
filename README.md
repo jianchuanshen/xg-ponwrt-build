@@ -49,6 +49,17 @@ Post-patch greps verify both, and the manifest gate requires
 `airoha-pond - 0.3.0-r7`. This replaces the old flow of side-loading the
 r7 .apk over a stock image.
 
+## Feed pinning and snapshots
+
+Upstream `feeds.conf.default` pins nothing, so feed contents drift between
+builds (the immortalwrt packages/luci feeds are the visible source of small
+version bumps). The workflow pins the two PON feeds to the frozen upstream
+HEADs the accepted work is based on — `pon_userspace` at
+`a903fcc80f4b89f9b9e59a02d3ba1fc5550819a5`, `pon_drivers` at
+`47ad31349807099cf84c8ca9fb1a3f10120ef9ee` — and records every feed's actual
+HEAD and remote into `feed-heads.txt`, uploaded with the artifacts, so each
+build states exactly which feed states went into it.
+
 ## CI-only deviations from the accepted build
 
 - `CONFIG_CCACHE=y` is appended for iteration speed. It is a compiler
