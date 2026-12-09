@@ -46,11 +46,29 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: Pin PON feeds and snapshot feed HEADs
+        working-directory: src
+        run: |
+          pin_feed() {
+            d="feeds/$1"; sha="$2"
+            git -C "$d" checkout "$sha" 2>/dev/null \
+              || { git -C "$d" fetch --depth 1 origin "$sha" && git -C "$d" checkout "$sha"; }
+            echo "$1 -> $(git -C "$d" rev-parse HEAD)"
+          }
+          pin_feed pon_userspace a903fcc80f4b89f9b9e59a02d3ba1fc5550819a5
+          pin_feed pon_drivers 47ad31349807099cf84c8ca9fb1a3f10120ef9ee
+          : > ../feed-heads.txt
+          for d in feeds/*/; do
+            name=$(basename "$d")
+            if [ -d "$d/.git" ]; then
+              echo "$name $(git -C "$d" rev-parse HEAD) $(git -C "$d" remote get-url origin)" >> ../feed-heads.txt
+            fi
+          done
+          cat ../feed-heads.txt
+
       - name: Apply pond r7 patch to the pon_userspace feed
         working-directory: src
         run: |
-          git -C feeds/pon_userspace rev-parse HEAD
-          git -C feeds/pon_userspace checkout a903fcc80f4b89f9b9e59a02d3ba1fc5550819a5 || true
           patch -p1 --batch -d feeds/pon_userspace < ../patches-pond/pond-r7.patch
           grep -q '^PKG_RELEASE:=7' feeds/pon_userspace/airoha-pon-daemons/Makefile
           grep -q 'CLASS_CUC_ONU_CAPABILITY' feeds/pon_userspace/airoha-pon-daemons/src/src/omci/mib.rs
@@ -133,5 +151,6 @@ jobs:
             src/bin/targets/airoha/an7581/*.manifest
             src/bin/targets/airoha/an7581/sha256sums
             src/.config
+            feed-heads.txt
           retention-days: 90
           if-no-files-found: error
