@@ -46,6 +46,16 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: Apply pond r7 patch to the pon_userspace feed
+        working-directory: src
+        run: |
+          git -C feeds/pon_userspace rev-parse HEAD
+          git -C feeds/pon_userspace checkout a903fcc80f4b89f9b9e59a02d3ba1fc5550819a5 || true
+          patch -p1 --batch -d feeds/pon_userspace < ../patches-pond/pond-r7.patch
+          grep -q '^PKG_RELEASE:=7' feeds/pon_userspace/airoha-pon-daemons/Makefile
+          grep -q 'CLASS_CUC_ONU_CAPABILITY' feeds/pon_userspace/airoha-pon-daemons/src/src/omci/mib.rs
+          echo "pond r7 patch applied and verified"
+
       - name: Apply config seed, LAN overlay and board.d default
         working-directory: src
         run: |
@@ -109,6 +119,7 @@ jobs:
             grep -q "^${p} " "$m" || { echo "MANIFEST MISSING: $p"; exit 1; }
           done
           if grep -q 'zh-cn' "$m"; then echo "MANIFEST contains zh-cn"; exit 1; fi
+          grep -q '^airoha-pond - 0.3.0-r7' "$m" || { echo "pond is not 0.3.0-r7 (patch not in image)"; exit 1; }
           echo "manifest gate PASS"
           sha256sum ./*squashfs-sysupgrade.itb ./*initramfs-recovery.itb ./*.manifest
 
