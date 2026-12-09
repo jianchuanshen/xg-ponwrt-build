@@ -1,0 +1,588 @@
+diff --git a/airoha-pon-daemons/Makefile b/airoha-pon-daemons/Makefile
+index 0b84ba7..4d36b1b 100644
+--- a/airoha-pon-daemons/Makefile
++++ b/airoha-pon-daemons/Makefile
+@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=airoha-pon-daemons
+ PKG_VERSION:=0.3.0
+-PKG_RELEASE:=3
++PKG_RELEASE:=7
+ PKG_URL:=https://github.com/pbs05/openwrt-pon-userspace/tree/main/airoha-pon-daemons
+ 
+ PKG_LICENSE:=GPL-2.0-only
+diff --git a/airoha-pon-daemons/src/src/omci/mib.rs b/airoha-pon-daemons/src/src/omci/mib.rs
+index 56e3c6c..b027ca3 100644
+--- a/airoha-pon-daemons/src/src/omci/mib.rs
++++ b/airoha-pon-daemons/src/src/omci/mib.rs
+@@ -21,7 +21,7 @@ use super::security;
+ #[allow(unused_imports)]
+ pub use super::schema::{
+     CLASS_ANI_G, CLASS_CARDHOLDER, CLASS_CIRCUIT_PACK, CLASS_CTC_LOID_AUTH,
+-    CLASS_ENHANCED_SECURITY_CONTROL, CLASS_ETHERNET_FRAME_EXTENDED_PM,
++    CLASS_CUC_ONU_CAPABILITY, CLASS_ENHANCED_SECURITY_CONTROL, CLASS_ETHERNET_FRAME_EXTENDED_PM,
+     CLASS_ETHERNET_PM_HISTORY_DATA, CLASS_ETHERNET_PM_HISTORY_DATA_2,
+     CLASS_ETHERNET_PM_HISTORY_DATA_3, CLASS_EXTENDED_VLAN_TAGGING, CLASS_FEC_PM_HISTORY_DATA,
+     CLASS_GAL_ETHERNET_PROFILE, CLASS_GEM_INTERWORKING_TP, CLASS_GEM_PORT_NETWORK_CTP,
+@@ -29,11 +29,12 @@ pub use super::schema::{
+     CLASS_MAC_BRIDGE_PORT_FILTER_PREASSIGN_DATA, CLASS_MAC_BRIDGE_PORT_PM_HISTORY_DATA,
+     CLASS_MAC_BRIDGE_SERVICE_PROFILE, CLASS_MULTICAST_GEM_INTERWORKING_TP,
+     CLASS_MULTICAST_OPERATIONS_PROFILE, CLASS_MULTICAST_SUBSCRIBER_CONFIG,
+-    CLASS_MULTICAST_SUBSCRIBER_MONITOR, CLASS_OLT_G, CLASS_OMCI, CLASS_ONU2_G, CLASS_ONU_DATA,
+-    CLASS_ONU_G, CLASS_ONU_POWER_SHEDDING, CLASS_PPTP_ETHERNET_UNI, CLASS_PRIORITY_QUEUE,
++    CLASS_MULTICAST_SUBSCRIBER_MONITOR, CLASS_OLT_G, CLASS_OMCI, CLASS_ONU2_G,
++    CLASS_ONU_CAPABILITY, CLASS_ONU_DATA, CLASS_ONU_G, CLASS_ONU_POWER_SHEDDING,
++    CLASS_PPTP_ETHERNET_UNI, CLASS_PRIORITY_QUEUE,
+     CLASS_SOFTWARE_IMAGE, CLASS_TCONT, CLASS_THRESHOLD_DATA_1, CLASS_THRESHOLD_DATA_2,
+     CLASS_TRAFFIC_DESCRIPTOR, CLASS_TRAFFIC_SCHEDULER, CLASS_UNI_G, CLASS_VEIP, CLASS_VENDOR_247,
+-    CLASS_VENDOR_351, CLASS_VLAN_TAGGING_FILTER,
++    CLASS_VENDOR_351, CLASS_VENDOR_65330, CLASS_VENDOR_65346, CLASS_VLAN_TAGGING_FILTER,
+ };
+ 
+ const TCONT_COUNT: u16 = 16;
+@@ -142,7 +143,16 @@ fn entity_from_definition(class_id: u16, payload: Option<&[u8]>) -> Option<Manag
+             AttributeKind::Scalar { length } => {
+                 let configured = match (payload, attribute.create) {
+                     (Some(payload), CreateSource::Required { offset }) => {
+-                        Some(payload.get(offset..offset + length)?.to_vec())
++                        /* A payload that ends before this attribute starts
++                         * omits the attribute entirely; it takes its default
++                         * like an unconfigured optional field. A payload that
++                         * covers only part of the attribute is malformed and
++                         * fails the create. */
++                        if offset >= payload.len() {
++                            None
++                        } else {
++                            Some(payload.get(offset..offset + length)?.to_vec())
++                        }
+                     }
+                     (Some(payload), CreateSource::Optional { offset }) => {
+                         payload.get(offset..offset + length).map(ToOwned::to_owned)
+@@ -177,12 +187,25 @@ fn priority_queue_entity(related_port: u16, priority: u16) -> ManagedEntity {
+     related.extend_from_slice(&related_port.to_be_bytes());
+     related.extend_from_slice(&priority.to_be_bytes());
+ 
++    // Upstream queues hang off a T-CONT, and the traffic scheduler of a
++    // T-CONT carries the same entity ID as the T-CONT itself. Point the
++    // scheduler pointer at that real scheduler so the queue -> scheduler
++    // -> T-CONT chain is complete when the OLT reads the MIB. Downstream
++    // (UNI) queues have no scheduler in this MIB; their pointer stays 0.
++    let scheduler = if related_port >= TCONT_FIRST_ENTITY {
++        related_port
++    } else {
++        0
++    };
++
+     ManagedEntity::default()
+         .read_only(1, vec![1])
+         .read_only(2, 0xffffu16.to_be_bytes().to_vec())
+         .read_write(3, 4u16.to_be_bytes().to_vec())
++        .read_write(4, 60000u16.to_be_bytes().to_vec())
++        .read_write(5, 0xffffu16.to_be_bytes().to_vec())
+         .read_write(6, related)
+-        .read_write(7, 0u16.to_be_bytes().to_vec())
++        .read_write(7, scheduler.to_be_bytes().to_vec())
+         .read_write(8, vec![1])
+         .read_write(9, 0u16.to_be_bytes().to_vec())
+         .read_write(10, 0u32.to_be_bytes().to_vec())
+@@ -375,6 +398,28 @@ impl Mib {
+                 .read_only(12, vec![0]),
+         );
+ 
++        /* Values copied from the stock HN8546X6-30 MIB (omcicmd mib show):
++         * 0xffb1: CUC\0, spec 3, ONU type 1, power supply 2
++         * 0xfff9: CTC\0, spec 1, ONU type 1, power supply 2 */
++        mib.insert(
++            CLASS_CUC_ONU_CAPABILITY,
++            0,
++            ManagedEntity::default()
++                .read_only(1, b"CUC\0".to_vec())
++                .read_only(2, vec![3])
++                .read_only(3, vec![1])
++                .read_only(4, vec![2]),
++        );
++        mib.insert(
++            CLASS_ONU_CAPABILITY,
++            0,
++            ManagedEntity::default()
++                .read_only(1, b"CTC\0".to_vec())
++                .read_only(2, vec![1])
++                .read_only(3, vec![1])
++                .read_only(4, vec![2]),
++        );
++
+         let ctc_auth = ManagedEntity::default()
+             .read_only(1, fixed_width(&identity.operator_id, 4))
+             .read_only(2, fixed_width(&identity.loid, 24))
+@@ -468,6 +513,15 @@ impl Mib {
+             entity_from_definition(CLASS_OLT_G, None).expect("OLT-G schema is registered"),
+         );
+ 
++        /* ANI-G is created by the ONU and must be present in MIB upload. Advertise
++         * the local T-CONT count and the only supported GEM block length (48). */
++        let mut ani_g = entity_from_definition(CLASS_ANI_G, None).expect("ANI-G schema is registered");
++        ani_g.attributes.get_mut(&2).expect("ANI-G T-CONT count").value =
++            TCONT_COUNT.to_be_bytes().to_vec();
++        ani_g.attributes.get_mut(&3).expect("ANI-G GEM block length").value =
++            48u16.to_be_bytes().to_vec();
++        mib.insert(CLASS_ANI_G, 1, ani_g);
++
+         for entity_id in 1..=ETHERNET_UNI_COUNT {
+             mib.insert(
+                 CLASS_UNI_G,
+@@ -1284,7 +1338,10 @@ impl Mib {
+ 
+         /*
+          * MAC bridge TP type 3 resolves through an 802.1p mapper, type 5 through
+-         * GEM IWTP, and type 6 through Multicast GEM IWTP. Each path ends at a GEM CTP.
++         * GEM IWTP, and type 6 through Multicast GEM IWTP. Types 10 and 11
++         * terminate on a VEIP: the GEM IWTPs whose service profile pointer
++         * (attribute 3) or interworking TP pointer (attribute 4) references
++         * that VEIP resolve to their GEM CTPs. Each path ends at a GEM CTP.
+          */
+         for (&(class_id, entity_id), bridge) in &self.entities {
+             if class_id != CLASS_MAC_BRIDGE_PORT_CONFIG_DATA {
+@@ -1323,6 +1380,31 @@ impl Mib {
+                     .cloned()
+                     .into_iter()
+                     .collect::<Vec<_>>(),
++                Some(10) | Some(11) => self
++                    .entities
++                    .iter()
++                    .filter(|((class_id, _), entity)| {
++                        *class_id == CLASS_GEM_INTERWORKING_TP
++                            && (entity
++                                .attributes
++                                .get(&3)
++                                .and_then(|attr| be_u16(&attr.value))
++                                == Some(pointer)
++                                || entity
++                                    .attributes
++                                    .get(&4)
++                                    .and_then(|attr| be_u16(&attr.value))
++                                    == Some(pointer))
++                    })
++                    .filter_map(|(_, entity)| {
++                        entity
++                            .attributes
++                            .get(&1)
++                            .and_then(|attr| be_u16(&attr.value))
++                    })
++                    .filter_map(|ctp_entity| unicast_by_entity.get(&ctp_entity))
++                    .cloned()
++                    .collect::<Vec<_>>(),
+                 _ => Vec::new(),
+             };
+             if !paths.is_empty() {
+@@ -1662,7 +1744,7 @@ mod tests {
+             .iter()
+             .filter(|definition| definition.origin == ManagedEntityOrigin::Olt)
+         {
+-            let length = definition
++            let Some(length) = definition
+                 .attributes
+                 .iter()
+                 .filter_map(|attribute| match (attribute.create, attribute.kind) {
+@@ -1672,9 +1754,33 @@ mod tests {
+                     _ => None,
+                 })
+                 .max()
+-                .expect("OLT-created ME has a required create field");
++            else {
++                /* Create may legitimately carry no required fields. */
++                assert!(Mib::dynamic_entity(definition.class_id, &[]).is_some());
++                continue;
++            };
+             assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length]).is_some());
+-            assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length - 1]).is_none());
++            /* One byte short of the complete payload either truncates the
++             * final required attribute (rejected) or, when that attribute is
++             * a single byte starting exactly at the payload end, omits it
++             * entirely (accepted; the attribute takes its default). */
++            let (last_offset, last_length) = definition
++                .attributes
++                .iter()
++                .filter_map(|attribute| match (attribute.create, attribute.kind) {
++                    (CreateSource::Required { offset }, AttributeKind::Scalar { length }) => {
++                        Some((offset, length))
++                    }
++                    _ => None,
++                })
++                .max_by_key(|(offset, length)| offset + length)
++                .expect("OLT-created ME has a required create field");
++            assert_eq!(last_offset + last_length, length);
++            if last_offset == length - 1 {
++                assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length - 1]).is_some());
++            } else {
++                assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length - 1]).is_none());
++            }
+         }
+     }
+ 
+@@ -2054,4 +2160,253 @@ mod tests {
+         assert_eq!(mib.dispatch(&set).result(), Some(RESULT_SUCCESS));
+         assert_eq!(mib.entities[&filter].attributes[&1].value, value);
+     }
++
++    #[test]
++    fn olt_can_create_vendor_65346_instances() {
++        let mut mib = Mib::from_identity(&IdentityConfig::default());
++        for entity_id in 1..=4 {
++            let create = Request {
++                encoding: super::super::protocol::Encoding::Baseline,
++                tci: 1,
++                message_type: 0x44,
++                action: ACTION_CREATE,
++                class_id: CLASS_VENDOR_65346,
++                entity_id,
++                attribute_mask: 0x0003,
++                payload: &[],
++                content: &[],
++            };
++            assert_eq!(
++                mib.dispatch(&create).result(),
++                Some(RESULT_SUCCESS),
++                "entity {entity_id}"
++            );
++        }
++    }
++
++    #[test]
++    fn olt_can_create_and_configure_vendor_65330() {
++        let mut mib = Mib::from_identity(&IdentityConfig::default());
++        let create = Request {
++            encoding: super::super::protocol::Encoding::Baseline,
++            tci: 1,
++            message_type: 0x44,
++            action: ACTION_CREATE,
++            class_id: CLASS_VENDOR_65330,
++            entity_id: 0,
++            attribute_mask: 0,
++            payload: &[],
++            content: &[],
++        };
++        assert_eq!(mib.dispatch(&create).result(), Some(RESULT_SUCCESS));
++
++        let values = [1u8, 1, 1, 1];
++        let set = Request {
++            message_type: 0x48,
++            action: ACTION_SET,
++            attribute_mask: 0xf000,
++            payload: &values,
++            content: &values,
++            ..create
++        };
++        assert_eq!(mib.dispatch(&set).result(), Some(RESULT_SUCCESS));
++
++        let entity = &mib.entities[&(CLASS_VENDOR_65330, 0)];
++        for index in 1..=4 {
++            assert_eq!(entity.attributes[&index].value, vec![1]);
++        }
++    }
++
++    #[test]
++    fn default_mib_exposes_ani_g_with_matching_tcont_capacity() {
++        let mib = Mib::from_identity(&IdentityConfig::default());
++        let ani_g = &mib.entities[&(CLASS_ANI_G, 1)];
++        assert_eq!(ani_g.attributes[&2].value, TCONT_COUNT.to_be_bytes());
++        assert_eq!(ani_g.attributes[&3].value, 48u16.to_be_bytes());
++    }
++
++    #[test]
++    fn vendor_onu_capability_answers_get_for_operator_and_type() {
++        let mut mib = Mib::from_identity(&IdentityConfig::default());
++
++        for (class_id, operator, spec_version, onu_type) in [
++            (CLASS_CUC_ONU_CAPABILITY, b"CUC\0".as_slice(), 3, 1),
++            (CLASS_ONU_CAPABILITY, b"CTC\0".as_slice(), 1, 1),
++        ] {
++            let get = Request {
++                encoding: super::super::protocol::Encoding::Baseline,
++                tci: 1,
++                message_type: 0x49,
++                action: ACTION_GET,
++                class_id,
++                entity_id: 0,
++                attribute_mask: 0xa000,
++                payload: &[],
++                content: &[],
++            };
++            assert_eq!(
++                mib.dispatch(&get).result(),
++                Some(RESULT_SUCCESS),
++                "class {class_id:#x} must answer the OLT GET"
++            );
++
++            let entity = &mib.entities[&(class_id, 0)];
++            assert_eq!(entity.attributes[&1].value, operator);
++            assert_eq!(entity.attributes[&2].value, vec![spec_version]);
++            assert_eq!(entity.attributes[&3].value, vec![onu_type]);
++            assert_eq!(entity.attributes[&4].value, vec![2]);
++        }
++    }
++    #[test]
++    fn traffic_descriptor_create_accepts_prefix_payload() {
++        let mut mib = Mib::from_identity(&IdentityConfig::default());
++        /* The Huawei OLT on the user's line creates Traffic Descriptors
++         * carrying only CIR and PIR (8 of the 20 schema bytes); the omitted
++         * trailing attributes take their defaults instead of failing the
++         * create with a parameter error. */
++        let mut payload = Vec::new();
++        payload.extend_from_slice(&0x128a1800u32.to_be_bytes());
++        payload.extend_from_slice(&0x128a1800u32.to_be_bytes());
++        let create = Request {
++            encoding: super::super::protocol::Encoding::Baseline,
++            tci: 1,
++            message_type: 0x44,
++            action: ACTION_CREATE,
++            class_id: CLASS_TRAFFIC_DESCRIPTOR,
++            entity_id: 1,
++            attribute_mask: 0,
++            payload: &payload,
++            content: &payload,
++        };
++
++        assert_eq!(mib.dispatch(&create).result(), Some(RESULT_SUCCESS));
++        let entity = &mib.entities[&(CLASS_TRAFFIC_DESCRIPTOR, 1)];
++        assert_eq!(entity.attributes[&1].value, 0x128a1800u32.to_be_bytes());
++        assert_eq!(entity.attributes[&2].value, 0x128a1800u32.to_be_bytes());
++        assert_eq!(entity.attributes[&3].value, vec![0; 4]);
++        assert_eq!(entity.attributes[&8].value, vec![0; 1]);
++
++        /* A payload that truncates an attribute mid-way still fails. */
++        let truncated = &payload[..6];
++        let create_truncated = Request {
++            tci: 2,
++            entity_id: 2,
++            payload: truncated,
++            content: truncated,
++            ..create
++        };
++        assert_eq!(
++            mib.dispatch(&create_truncated).result(),
++            Some(RESULT_PARAMETER_ERROR)
++        );
++        assert!(!mib.entities.contains_key(&(CLASS_TRAFFIC_DESCRIPTOR, 2)));
++    }
++
++    #[test]
++    fn veip_bridge_port_resolves_through_gem_iwtp() {
++        /* Mirrors the Huawei OLT on the user's line: the VEIP bridge port
++         * uses TP type 11 pointing at VEIP entity 0x0a01, and the GEM IWTP
++         * references the VEIP from its service profile pointer
++         * (attribute 3). Attribute 2 is the 1-byte interworking option. */
++        let mut mib = empty_mib();
++
++        mib.insert(
++            CLASS_TCONT,
++            0x8000,
++            ManagedEntity::default().read_write(1, 0x042cu16.to_be_bytes().to_vec()),
++        );
++        mib.insert(
++            CLASS_GEM_PORT_NETWORK_CTP,
++            0x121,
++            ManagedEntity::default()
++                .read_write(1, 0x1234u16.to_be_bytes().to_vec())
++                .read_write(2, 0x8000u16.to_be_bytes().to_vec())
++                .read_write(3, vec![3]),
++        );
++        mib.insert(
++            CLASS_GEM_INTERWORKING_TP,
++            0x221,
++            ManagedEntity::default()
++                .read_write(1, 0x121u16.to_be_bytes().to_vec())
++                .read_write(2, vec![5])
++                .read_write(3, 0x0a01u16.to_be_bytes().to_vec()),
++        );
++        mib.insert(
++            CLASS_VEIP,
++            0x0a01,
++            ManagedEntity::default().read_write(1, vec![0]),
++        );
++        mib.insert(
++            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
++            0x321,
++            ManagedEntity::default()
++                .read_write(3, vec![11])
++                .read_write(4, 0x0a01u16.to_be_bytes().to_vec()),
++        );
++
++        assert_eq!(
++            mib.provisioning_snapshot().data_paths,
++            vec![DataPathCandidate {
++                alloc_id: 0x042c,
++                gem_id: 0x1234,
++                vlan_id: DATA_PATH_VLAN_ANY,
++                pbit_mask: 0,
++                multicast: false,
++            }]
++        );
++    }
++
++    #[test]
++    fn veip_bridge_port_resolves_via_interworking_tp_pointer() {
++        /* Variant: the GEM IWTP references the VEIP from attribute 4
++         * (interworking TP pointer) with attribute 3 pointing elsewhere,
++         * and the bridge port uses TP type 10. */
++        let mut mib = empty_mib();
++
++        mib.insert(
++            CLASS_TCONT,
++            0x8000,
++            ManagedEntity::default().read_write(1, 0x042cu16.to_be_bytes().to_vec()),
++        );
++        mib.insert(
++            CLASS_GEM_PORT_NETWORK_CTP,
++            0x121,
++            ManagedEntity::default()
++                .read_write(1, 0x1234u16.to_be_bytes().to_vec())
++                .read_write(2, 0x8000u16.to_be_bytes().to_vec())
++                .read_write(3, vec![3]),
++        );
++        mib.insert(
++            CLASS_GEM_INTERWORKING_TP,
++            0x221,
++            ManagedEntity::default()
++                .read_write(1, 0x121u16.to_be_bytes().to_vec())
++                .read_write(2, vec![5])
++                .read_write(3, 0x0001u16.to_be_bytes().to_vec())
++                .read_write(4, 0x0a01u16.to_be_bytes().to_vec()),
++        );
++        mib.insert(
++            CLASS_VEIP,
++            0x0a01,
++            ManagedEntity::default().read_write(1, vec![0]),
++        );
++        mib.insert(
++            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
++            0x321,
++            ManagedEntity::default()
++                .read_write(3, vec![10])
++                .read_write(4, 0x0a01u16.to_be_bytes().to_vec()),
++        );
++
++        assert_eq!(
++            mib.provisioning_snapshot().data_paths,
++            vec![DataPathCandidate {
++                alloc_id: 0x042c,
++                gem_id: 0x1234,
++                vlan_id: DATA_PATH_VLAN_ANY,
++                pbit_mask: 0,
++                multicast: false,
++            }]
++        );
++    }
+ }
+diff --git a/airoha-pon-daemons/src/src/omci/schema.rs b/airoha-pon-daemons/src/src/omci/schema.rs
+index b1dfe8e..f447b34 100644
+--- a/airoha-pon-daemons/src/src/omci/schema.rs
++++ b/airoha-pon-daemons/src/src/omci/schema.rs
+@@ -50,6 +50,10 @@ pub const CLASS_VEIP: u16 = 329;
+ pub const CLASS_ENHANCED_SECURITY_CONTROL: u16 = 332;
+ pub const CLASS_ETHERNET_FRAME_EXTENDED_PM: u16 = 334;
+ pub const CLASS_VENDOR_351: u16 = 351;
++pub const CLASS_VENDOR_65330: u16 = 0xff32;
++pub const CLASS_VENDOR_65346: u16 = 0xff42;
++pub const CLASS_CUC_ONU_CAPABILITY: u16 = 0xffb1;
++pub const CLASS_ONU_CAPABILITY: u16 = 0xfff9;
+ pub const CLASS_CTC_LOID_AUTH: u16 = 0xfffa;
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -436,6 +440,8 @@ const PRIORITY_QUEUE_ATTRIBUTES: &[AttributeDefinition] = &[
+     AttributeDefinition::read_only(1, 1),
+     AttributeDefinition::read_only(2, 2).with_default(UNUSED_U16),
+     AttributeDefinition::read_write(3, 2).with_default(&[0, 4]),
++    AttributeDefinition::read_write(4, 2),
++    AttributeDefinition::read_write(5, 2),
+     AttributeDefinition::read_write(6, 4),
+     AttributeDefinition::read_write(7, 2),
+     AttributeDefinition::read_write(8, 1).with_default(&[1]),
+@@ -639,6 +645,53 @@ const VENDOR_351_ATTRIBUTES: &[AttributeDefinition] = &[
+     AttributeDefinition::read_write(2, 2).required(0),
+ ];
+ 
++/* OLT-created Huawei vendor class observed with Create (empty payload) followed
++ * by Set of four one-byte attributes with value 01 01 01 01. */
++const VENDOR_65330_ATTRIBUTES: &[AttributeDefinition] = &[
++    AttributeDefinition::read_write(1, 1),
++    AttributeDefinition::read_write(2, 1),
++    AttributeDefinition::read_write(3, 1),
++    AttributeDefinition::read_write(4, 1),
++];
++
++/* OLT-created Huawei vendor class observed with four empty Create requests and
++ * attribute mask 0x0003. Keep all sixteen attribute slots writable so the OLT
++ * can populate whichever fields its profile uses. */
++const VENDOR_65346_ATTRIBUTES: &[AttributeDefinition] = &[
++    AttributeDefinition::read_write(1, 1),
++    AttributeDefinition::read_write(2, 1),
++    AttributeDefinition::read_write(3, 1),
++    AttributeDefinition::read_write(4, 1),
++    AttributeDefinition::read_write(5, 1),
++    AttributeDefinition::read_write(6, 1),
++    AttributeDefinition::read_write(7, 1),
++    AttributeDefinition::read_write(8, 1),
++    AttributeDefinition::read_write(9, 1),
++    AttributeDefinition::read_write(10, 1),
++    AttributeDefinition::read_write(11, 1),
++    AttributeDefinition::read_write(12, 1),
++    AttributeDefinition::read_write(13, 1),
++    AttributeDefinition::read_write(14, 1),
++    AttributeDefinition::read_write(15, 1),
++    AttributeDefinition::read_write(16, 1),
++];
++
++/* Huawei vendor MEs queried by the OLT during registration. Only attributes
++ * 1 (operator id) and 3 (ONU type) are read in the observed GET mask 0xa000. */
++const CUC_ONU_CAPABILITY_ATTRIBUTES: &[AttributeDefinition] = &[
++    AttributeDefinition::read_only(1, 4),
++    AttributeDefinition::read_only(2, 1),
++    AttributeDefinition::read_only(3, 1),
++    AttributeDefinition::read_only(4, 1),
++];
++
++const ONU_CAPABILITY_ATTRIBUTES: &[AttributeDefinition] = &[
++    AttributeDefinition::read_only(1, 4),
++    AttributeDefinition::read_only(2, 1),
++    AttributeDefinition::read_only(3, 1),
++    AttributeDefinition::read_only(4, 1),
++];
++
+ pub static MANAGED_ENTITIES: &[ManagedEntityDefinition] = &[
+     ManagedEntityDefinition {
+         class_id: CLASS_ONU_DATA,
+@@ -939,6 +992,34 @@ pub static MANAGED_ENTITIES: &[ManagedEntityDefinition] = &[
+         actions: ACTIONS_PM,
+         attributes: VENDOR_351_ATTRIBUTES,
+     },
++    ManagedEntityDefinition {
++        class_id: CLASS_VENDOR_65330,
++        name: "Vendor class 65330",
++        origin: ManagedEntityOrigin::Olt,
++        actions: ACTIONS_OLT_RW,
++        attributes: VENDOR_65330_ATTRIBUTES,
++    },
++    ManagedEntityDefinition {
++        class_id: CLASS_VENDOR_65346,
++        name: "Vendor class 65346",
++        origin: ManagedEntityOrigin::Olt,
++        actions: ACTIONS_OLT_RW,
++        attributes: VENDOR_65346_ATTRIBUTES,
++    },
++    ManagedEntityDefinition {
++        class_id: CLASS_CUC_ONU_CAPABILITY,
++        name: "CUC ONU capability",
++        origin: ManagedEntityOrigin::Onu,
++        actions: ACTIONS_GET,
++        attributes: CUC_ONU_CAPABILITY_ATTRIBUTES,
++    },
++    ManagedEntityDefinition {
++        class_id: CLASS_ONU_CAPABILITY,
++        name: "ONU capability",
++        origin: ManagedEntityOrigin::Onu,
++        actions: ACTIONS_GET,
++        attributes: ONU_CAPABILITY_ATTRIBUTES,
++    },
+     ManagedEntityDefinition {
+         class_id: CLASS_CTC_LOID_AUTH,
+         name: "CTC LOID authentication",
