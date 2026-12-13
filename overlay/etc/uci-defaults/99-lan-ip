@@ -2,6 +2,9 @@
 # Fallback for the default LAN address (primary mechanism is the board.d
 # patch applied in the workflow). Mirrors files/etc/uci-defaults/99-lan-ip
 # from the accepted 2026-11-23 build.
+# 2026-12-13 fix: netmask must be set explicitly; ipaddr alone yields /32
+# on current OpenWrt, which breaks DHCP on first boot (verified on unit #2).
 uci -q set network.lan.ipaddr='192.168.63.1'
+uci -q set network.lan.netmask='255.255.255.0'
 uci -q commit network
 exit 0
