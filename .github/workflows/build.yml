@@ -95,14 +95,16 @@ jobs:
           echo 'CONFIG_CCACHE=y' >> .config
           mkdir -p files
           cp -r ../overlay/* files/
-          # Primary LAN-default mechanism (mirrors the accepted build):
-          # patch the airoha board.d lan ipaddr to 192.168.63.1.
-          f=$(grep -rl 'ucidef_set_interface' target/linux/airoha --include='02_network' | head -1)
+          # LAN default, mechanism 1 of 2 (board.d): the an7581 02_network
+          # sets no lan ipaddr at all, so inject one for the Nokia boards.
+          # (The old sed targeted the first 02_network under target/airoha,
+          # which is an7583's, and silently did nothing in every build.)
+          # ipaddr AND netmask are both required: bare ipaddr defaults to
+          # /32 on current OpenWrt (build #2 first-boot DHCP failure).
+          f=target/linux/airoha/an7581/base-files/etc/board.d/02_network
           echo "board.d file: $f"
-          grep -n 'ucidef_set_interface' "$f" || true
-          # CIDR form required: bare ipaddr defaults to /32 (2026-12-13 unit #2 first-boot DHCP failure).
-          sed -i -E 's|(ucidef_set_interface "lan" ipaddr ")[0-9./]+(")|\1192.168.63.1/24\2|' "$f" || true
-          grep -n '192.168' "$f" || true
+          sed -i 's|^an7581_setup_interfaces \$board$|an7581_setup_interfaces $board\ncase "$board" in nokia,xg-040g-md-ubi\|nokia,xg-040g-tf-ubi) ucidef_set_interface "lan" ipaddr "192.168.63.1" netmask "255.255.255.0" ;; esac|' "$f"
+          grep -n '192.168.63.1' "$f"
           make defconfig
 
       - name: First-boot LAN netmask gate (anti-/32 regression)
@@ -117,9 +119,9 @@ jobs:
             || { echo "overlay 99-lan-ip missing netmask"; fail=1; }
           grep -q "network.lan.netmask='255.255.255.0'" files/etc/uci-defaults/99-lan-ip \
             || { echo "image files/ 99-lan-ip missing netmask"; fail=1; }
-          f=$(grep -rl 'ucidef_set_interface' target/linux/airoha --include='02_network' | head -1)
-          grep -q '192.168.63.1/24' "$f" \
-            || { echo "board.d lan ipaddr is not CIDR 192.168.63.1/24 in $f"; fail=1; }
+          f=target/linux/airoha/an7581/base-files/etc/board.d/02_network
+          grep -q 'ucidef_set_interface "lan" ipaddr "192.168.63.1" netmask "255.255.255.0"' "$f" \
+            || { echo "board.d lan ipaddr/netmask missing in $f"; fail=1; }
           [ "$fail" -eq 0 ] && echo "netmask gate PASS" || exit 1
 
       - name: Config acceptance gate (must-stay-=y set)
