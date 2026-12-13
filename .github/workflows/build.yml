@@ -74,6 +74,19 @@ jobs:
           grep -q 'CLASS_CUC_ONU_CAPABILITY' feeds/pon_userspace/airoha-pon-daemons/src/src/omci/mib.rs
           echo "pond r7 patch applied and verified"
 
+      - name: Apply MBI RX overrun recovery patch to the pon_drivers feed
+        working-directory: src
+        run: |
+          # ponwrt issue #49 (verified on XG-040G-MD + ZN504XG-D): an RX MBI
+          # overrun storm wedges the downstream data path forever; detect a
+          # storm (>=32 overruns, 60 s rate limit) and queue a MAC epoch
+          # reset from link_work (~17.6 s automatic recovery).
+          patch -p1 --batch -d feeds/pon_drivers < ../patches-drivers/mbi-recovery.patch
+          grep -q 'AIROHA_XPON_MBI_RESET_THRESHOLD 32' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-private.h
+          grep -q 'MBI RX overrun storm' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-main.c
+          grep -q 'mbi_reset_count' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-diagnostics.c
+          echo "MBI recovery patch applied and verified"
+
       - name: Apply config seed, LAN overlay and board.d default
         working-directory: src
         run: |
