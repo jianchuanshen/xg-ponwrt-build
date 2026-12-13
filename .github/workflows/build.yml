@@ -105,6 +105,23 @@ jobs:
           grep -n '192.168' "$f" || true
           make defconfig
 
+      - name: First-boot LAN netmask gate (anti-/32 regression)
+        working-directory: src
+        run: |
+          # Build #2 shipped LAN 192.168.63.1 with no netmask (/32): DHCP
+          # dead and LuCI unreachable after factory reset (unit #2 first
+          # boot, 2026-12-13). Both first-boot mechanisms must carry the
+          # mask, or the build fails here instead of on the device.
+          fail=0
+          grep -q "network.lan.netmask='255.255.255.0'" ../overlay/etc/uci-defaults/99-lan-ip \
+            || { echo "overlay 99-lan-ip missing netmask"; fail=1; }
+          grep -q "network.lan.netmask='255.255.255.0'" files/etc/uci-defaults/99-lan-ip \
+            || { echo "image files/ 99-lan-ip missing netmask"; fail=1; }
+          f=$(grep -rl 'ucidef_set_interface' target/linux/airoha --include='02_network' | head -1)
+          grep -q '192.168.63.1/24' "$f" \
+            || { echo "board.d lan ipaddr is not CIDR 192.168.63.1/24 in $f"; fail=1; }
+          [ "$fail" -eq 0 ] && echo "netmask gate PASS" || exit 1
+
       - name: Config acceptance gate (must-stay-=y set)
         working-directory: src
         run: |
