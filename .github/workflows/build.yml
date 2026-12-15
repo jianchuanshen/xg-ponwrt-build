@@ -87,6 +87,29 @@ jobs:
           grep -q 'mbi_reset_count' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-diagnostics.c
           echo "MBI recovery patch applied and verified"
 
+      - name: Install QDMA RX stall prevention kernel patches (983/984/985)
+        working-directory: src
+        run: |
+          # grislux55/nnrrwrt via Sourgrapes42/ponwrt-040g (same locked
+          # base f6977f29): 984 bounds airoha_qdma_rx_process() by
+          # q->queued and clears stale DONE bits, preventing the RX ring
+          # over-consumption that backpressures PON MBI RX into the
+          # fifo=0x180 overrun deadlock; 983 grows PPE CPU-reason RX
+          # rings 1/6 to 256; 985 binds all 32 RX queues to IRQ banks.
+          # Prevention layer; the #49 recovery patch above stays as
+          # fallback. Kernel quilt applies these during prepare and
+          # fails the build if they do not apply.
+          cp ../patches-kernel/983-*.patch ../patches-kernel/984-*.patch \
+             ../patches-kernel/985-*.patch target/linux/airoha/patches-6.18/
+          grep -q 'while (q->queued && done < budget)' \
+            target/linux/airoha/patches-6.18/984-*.patch
+          grep -q 'WRITE_ONCE(desc->ctrl, 0)' \
+            target/linux/airoha/patches-6.18/984-*.patch
+          grep -q 'RX_IRQ_BANK_PIN_ALL_MASK' \
+            target/linux/airoha/patches-6.18/985-*.patch
+          ls target/linux/airoha/patches-6.18/98[345]-*.patch
+          echo "QDMA RX stall patches installed and verified"
+
       - name: Apply config seed, LAN overlay and board.d default
         working-directory: src
         run: |
