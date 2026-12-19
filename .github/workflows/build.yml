@@ -16,6 +16,14 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lan_ip: "192.168.36.1"
+            lan_tag: "lan36"
+          - lan_ip: "192.168.63.1"
+            lan_tag: "lan63"
     steps:
       - name: Check out this build repo
         uses: actions/checkout@v4
@@ -118,6 +126,10 @@ jobs:
           echo 'CONFIG_CCACHE=y' >> .config
           mkdir -p files
           cp -r ../overlay/* files/
+          # LAN variant: overlay ships 192.168.63.1; rewrite for this matrix leg.
+          sed -i "s/192.168.63.1/${{ matrix.lan_ip }}/g" files/etc/uci-defaults/99-lan-ip
+          grep -n "${{ matrix.lan_ip }}" files/etc/uci-defaults/99-lan-ip
+          chmod +x files/usr/libexec/xg-console
           # LAN default, mechanism 1 of 2 (board.d): the an7581 02_network
           # sets no lan ipaddr at all, so inject one for the Nokia boards.
           # (The old sed targeted the first 02_network under target/airoha,
@@ -126,8 +138,8 @@ jobs:
           # /32 on current OpenWrt (build #2 first-boot DHCP failure).
           f=target/linux/airoha/an7581/base-files/etc/board.d/02_network
           echo "board.d file: $f"
-          sed -i 's|^an7581_setup_interfaces \$board$|an7581_setup_interfaces $board\ncase "$board" in nokia,xg-040g-md-ubi\|nokia,xg-040g-tf-ubi) ucidef_set_interface "lan" ipaddr "192.168.63.1" netmask "255.255.255.0" ;; esac|' "$f"
-          grep -n '192.168.63.1' "$f"
+          sed -i 's|^an7581_setup_interfaces \$board$|an7581_setup_interfaces $board\ncase "$board" in nokia,xg-040g-md-ubi\|nokia,xg-040g-tf-ubi) ucidef_set_interface "lan" ipaddr "${{ matrix.lan_ip }}" netmask "255.255.255.0" ;; esac|' "$f"
+          grep -n '${{ matrix.lan_ip }}' "$f"
           make defconfig
 
       - name: First-boot LAN netmask gate (anti-/32 regression)
@@ -138,14 +150,26 @@ jobs:
           # boot, 2026-12-13). Both first-boot mechanisms must carry the
           # mask, or the build fails here instead of on the device.
           fail=0
-          grep -q "network.lan.netmask='255.255.255.0'" ../overlay/etc/uci-defaults/99-lan-ip \
-            || { echo "overlay 99-lan-ip missing netmask"; fail=1; }
+          grep -q "network.lan.ipaddr='${{ matrix.lan_ip }}'" files/etc/uci-defaults/99-lan-ip \
+            || { echo "image files/ 99-lan-ip ipaddr != ${{ matrix.lan_ip }}"; fail=1; }
           grep -q "network.lan.netmask='255.255.255.0'" files/etc/uci-defaults/99-lan-ip \
             || { echo "image files/ 99-lan-ip missing netmask"; fail=1; }
           f=target/linux/airoha/an7581/base-files/etc/board.d/02_network
-          grep -q 'ucidef_set_interface "lan" ipaddr "192.168.63.1" netmask "255.255.255.0"' "$f" \
+          grep -q 'ucidef_set_interface "lan" ipaddr "${{ matrix.lan_ip }}" netmask "255.255.255.0"' "$f" \
             || { echo "board.d lan ipaddr/netmask missing in $f"; fail=1; }
           [ "$fail" -eq 0 ] && echo "netmask gate PASS" || exit 1
+
+      - name: XG Console overlay gate
+        working-directory: src
+        run: |
+          fail=0
+          [ -x files/usr/libexec/xg-console ] || { echo "xg-console missing/not executable"; fail=1; }
+          [ -f files/www/luci-static/resources/view/status/xg-console.js ] || { echo "xg-console.js missing"; fail=1; }
+          python3 -m json.tool files/usr/share/luci/menu.d/luci-app-xg-console.json > /dev/null || { echo "menu.d JSON invalid"; fail=1; }
+          python3 -m json.tool files/usr/share/rpcd/acl.d/luci-app-xg-console.json > /dev/null || { echo "acl.d JSON invalid"; fail=1; }
+          if grep -q '"write"' files/usr/share/rpcd/acl.d/luci-app-xg-console.json; then echo "acl.d must be read-only"; fail=1; fi
+          sh -n files/usr/libexec/xg-console || { echo "xg-console shell syntax error"; fail=1; }
+          [ "$fail" -eq 0 ] && echo "xg-console gate PASS" || exit 1
 
       - name: Config acceptance gate (must-stay-=y set)
         working-directory: src
@@ -200,7 +224,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ponwrt-xg040gmd-${{ inputs.ref_label }}
+          name: ponwrt-xg040gmd-${{ inputs.ref_label }}-${{ matrix.lan_tag }}
           path: |
             src/bin/targets/airoha/an7581/*squashfs-sysupgrade.itb
             src/bin/targets/airoha/an7581/*initramfs-recovery.itb
