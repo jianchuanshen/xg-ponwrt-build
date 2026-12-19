@@ -1,0 +1,1 @@
+{"luci-app-xg-console":{"description":"Grant read-only access to the XG Console status page","read":{"file":{"/usr/libexec/xg-console":["exec"],"/usr/sbin/ponctl --device * status --json":["exec"]},"ubus":{"file":["exec"]}}}}
