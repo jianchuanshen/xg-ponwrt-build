@@ -1,0 +1,1 @@
+{"admin/status/xg-console":{"action":{"path":"status/xg-console","type":"view"},"depends":{"acl":["luci-app-xg-console"]},"order":5,"title":"XG Console"}}
