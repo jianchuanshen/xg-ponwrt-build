@@ -1,0 +1,86 @@
+#!/bin/sh
+# xg-console: read-only status aggregator for the LuCI XG Console page.
+# Prints a single JSON object. Never writes anything. Every data source
+# is optional: missing values become null (numbers) or "" (strings).
+
+num() { # num <file> -> integer or null
+	v=$(cat "$1" 2>/dev/null)
+	case "$v" in
+		''|*[!0-9-]*) echo null ;;
+		*) echo "$v" ;;
+	esac
+}
+
+# uptime seconds + loadavg
+uptime_s=$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null)
+[ -n "$uptime_s" ] || uptime_s=null
+load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null)
+load5=$(awk '{print $2}' /proc/loadavg 2>/dev/null)
+load15=$(awk '{print $3}' /proc/loadavg 2>/dev/null)
+for v in load1 load5 load15; do
+	eval "case \"\$$v\" in ''|*[!0-9.]*) $v=null ;; esac"
+done
+
+# memory (kB)
+mem_total=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+mem_avail=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null)
+[ -n "$mem_total" ] || mem_total=null
+[ -n "$mem_avail" ] || mem_avail=null
+
+# CPU temperature: first thermal zone that reads sanely (millidegree C)
+temp_mc=null
+for z in /sys/class/thermal/thermal_zone*/temp; do
+	v=$(cat "$z" 2>/dev/null)
+	case "$v" in
+		''|*[!0-9-]*) continue ;;
+	esac
+	if [ "$v" -gt 1000 ] && [ "$v" -lt 150000 ]; then
+		temp_mc=$v
+		break
+	fi
+done
+
+# conntrack
+ct_count=$(num /proc/sys/net/netfilter/nf_conntrack_count)
+ct_max=$(num /proc/sys/net/netfilter/nf_conntrack_max)
+
+# flow offloading (uci, read-only)
+fo=$(uci -q get 'firewall.@defaults[0].flow_offloading' 2>/dev/null)
+fo_hw=$(uci -q get 'firewall.@defaults[0].flow_offloading_hw' 2>/dev/null)
+case "$fo" in 0|1) ;; *) fo=null ;; esac
+case "$fo_hw" in 0|1) ;; *) fo_hw=null ;; esac
+
+# MBI overrun counters from xpon debugfs (bounded, best effort)
+mbi=""
+if [ -d /sys/kernel/debug ]; then
+	mbi=$(find /sys/kernel/debug -maxdepth 4 -name '*mac*' -type f 2>/dev/null \
+		| head -n 4 \
+		| while read -r f; do grep -iE 'mbi.*(overrun|reset)' "$f" 2>/dev/null; done \
+		| head -n 20 \
+		| sed 's/\\/\\\\/g; s/"/\\"/g' \
+		| awk '{printf "%s\\n", $0}')
+fi
+
+printf '{"uptime_s":%s,"load":[%s,%s,%s],"mem_total_kb":%s,"mem_avail_kb":%s,"temp_mc":%s,"conntrack_count":%s,"conntrack_max":%s,"flow_offloading":%s,"flow_offloading_hw":%s,"mbi":"%s","ports":[' \
+	"$uptime_s" "$load1" "$load5" "$load15" "$mem_total" "$mem_avail" \
+	"$temp_mc" "$ct_count" "$ct_max" "$fo" "$fo_hw" "$mbi"
+
+first=1
+for p in lan1 lan2 lan3 lan4 pon0; do
+	base="/sys/class/net/$p"
+	[ "$first" -eq 1 ] || printf ','
+	first=0
+	if [ -d "$base" ]; then
+		carrier=$(num "$base/carrier")
+		speed=$(num "$base/speed")
+		# speed reads -1 when link is down; normalize to null
+		[ "$speed" = "-1" ] && speed=null
+		rx=$(num "$base/statistics/rx_bytes")
+		tx=$(num "$base/statistics/tx_bytes")
+		printf '{"name":"%s","present":true,"carrier":%s,"speed_mbps":%s,"rx_bytes":%s,"tx_bytes":%s}' \
+			"$p" "$carrier" "$speed" "$rx" "$tx"
+	else
+		printf '{"name":"%s","present":false,"carrier":null,"speed_mbps":null,"rx_bytes":null,"tx_bytes":null}' "$p"
+	fi
+done
+printf ']}\n'
