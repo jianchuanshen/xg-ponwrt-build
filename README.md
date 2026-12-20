@@ -10,8 +10,8 @@ Actions → **build-ponwrt-xg040gmd** → Run workflow.
 Inputs:
 
 - `ponwrt_ref` — ponwrt commit to build. Default is the locked commit
-  `f6977f2947eb355b106470354feae3d14868fbdd`, the exact source of the
-  accepted 2026-11-23 build (rebuild #3, running on the device now).
+  `22ef18f93797d21144bf9d47aac69e314372ee30` (build #6 rebase,
+  2026-12-20; kernel 6.18.67).
 - `ref_label` — suffix for the artifact name.
 
 Artifacts (90-day retention): sysupgrade.itb, initramfs-recovery.itb,
@@ -35,19 +35,19 @@ manifest, sha256sums and the effective .config.
   `ucidef_set_interface "lan"` ipaddr (primary, as in the accepted build)
   and ships `overlay/etc/uci-defaults/99-lan-ip` as the fallback.
 
-## pond r7 patch (integrated)
+## pond r8 patch (integrated)
 
-The image ships pond **0.3.0-r7**, not the stock feed pond. After the feeds
+The image ships pond **0.3.0-r8**, not the stock feed pond. After the feeds
 are installed, the workflow pins the `pon_userspace` feed to
-`a903fcc80f4b89f9b9e59a02d3ba1fc5550819a5` (the base the patch was built
-against, still the upstream HEAD) and applies `patches-pond/pond-r7.patch`
-with `patch -p1`. The patch is the r6 fixes (Huawei 8-byte Traffic
-Descriptor Create tolerance, VEIP bridge-port resolution) plus PR #17
-(Huawei vendor MEs 0xfff9 / 0xffb1, ANI-G entity 1, accept OLT-created
-65330 / 65346), and it bumps the package to `PKG_RELEASE:=7` itself.
-Post-patch greps verify both, and the manifest gate requires
-`airoha-pond - 0.3.0-r7`. This replaces the old flow of side-loading the
-r7 .apk over a stock image.
+`c5c145a5dd551d78ae6384627b3257d3809ffdff` and applies
+`patches-pond/pond-r8.patch` with `patch -p1`. Upstream merged the Huawei
+vendor-ME work (PR #17) that r7 carried, so r8 is only the remaining local
+fixes ported forward: r4 (priority-queue attributes 4/5 and scheduler
+pointer) and r6 (Huawei 8-byte Traffic Descriptor Create tolerance, VEIP
+bridge-port resolution), bumping the package to `PKG_RELEASE:=8`.
+Post-patch greps verify both fixes, and the manifest gate requires
+`airoha-pond - 0.3.0-r8`. MBI overrun recovery is upstream drivers #21
+(rate-limited MAC recovery); the local #49 patch was retired in build #6.
 
 ## Feed pinning and snapshots
 

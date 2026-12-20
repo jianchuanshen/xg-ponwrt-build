@@ -1,0 +1,306 @@
+diff --git a/airoha-pon-daemons/Makefile b/airoha-pon-daemons/Makefile
+index 68ac63a..a7df121 100644
+--- a/airoha-pon-daemons/Makefile
++++ b/airoha-pon-daemons/Makefile
+@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=airoha-pon-daemons
+ PKG_VERSION:=0.3.0
+-PKG_RELEASE:=5
++PKG_RELEASE:=8
+ PKG_URL:=https://github.com/pbs05/openwrt-pon-userspace/tree/main/airoha-pon-daemons
+ 
+ PKG_LICENSE:=GPL-2.0-only
+diff --git a/airoha-pon-daemons/src/src/omci/mib.rs b/airoha-pon-daemons/src/src/omci/mib.rs
+index 43037fb..3bf8ac5 100644
+--- a/airoha-pon-daemons/src/src/omci/mib.rs
++++ b/airoha-pon-daemons/src/src/omci/mib.rs
+@@ -143,7 +143,16 @@ fn entity_from_definition(class_id: u16, payload: Option<&[u8]>) -> Option<Manag
+             AttributeKind::Scalar { length } => {
+                 let configured = match (payload, attribute.create) {
+                     (Some(payload), CreateSource::Required { offset }) => {
+-                        Some(payload.get(offset..offset + length)?.to_vec())
++                        /* A payload that ends before this attribute starts
++                         * omits the attribute entirely; it takes its default
++                         * like an unconfigured optional field. A payload that
++                         * covers only part of the attribute is malformed and
++                         * fails the create. */
++                        if offset >= payload.len() {
++                            None
++                        } else {
++                            Some(payload.get(offset..offset + length)?.to_vec())
++                        }
+                     }
+                     (Some(payload), CreateSource::Optional { offset }) => {
+                         payload.get(offset..offset + length).map(ToOwned::to_owned)
+@@ -178,12 +187,25 @@ fn priority_queue_entity(related_port: u16, priority: u16) -> ManagedEntity {
+     related.extend_from_slice(&related_port.to_be_bytes());
+     related.extend_from_slice(&priority.to_be_bytes());
+ 
++    // Upstream queues hang off a T-CONT, and the traffic scheduler of a
++    // T-CONT carries the same entity ID as the T-CONT itself. Point the
++    // scheduler pointer at that real scheduler so the queue -> scheduler
++    // -> T-CONT chain is complete when the OLT reads the MIB. Downstream
++    // (UNI) queues have no scheduler in this MIB; their pointer stays 0.
++    let scheduler = if related_port >= TCONT_FIRST_ENTITY {
++        related_port
++    } else {
++        0
++    };
++
+     ManagedEntity::default()
+         .read_only(1, vec![1])
+         .read_only(2, 0xffffu16.to_be_bytes().to_vec())
+         .read_write(3, 4u16.to_be_bytes().to_vec())
++        .read_write(4, 60000u16.to_be_bytes().to_vec())
++        .read_write(5, 0xffffu16.to_be_bytes().to_vec())
+         .read_write(6, related)
+-        .read_write(7, 0u16.to_be_bytes().to_vec())
++        .read_write(7, scheduler.to_be_bytes().to_vec())
+         .read_write(8, vec![1])
+         .read_write(9, 0u16.to_be_bytes().to_vec())
+         .read_write(10, 0u32.to_be_bytes().to_vec())
+@@ -1321,7 +1343,10 @@ impl Mib {
+ 
+         /*
+          * MAC bridge TP type 3 resolves through an 802.1p mapper, type 5 through
+-         * GEM IWTP, and type 6 through Multicast GEM IWTP. Each path ends at a GEM CTP.
++         * GEM IWTP, and type 6 through Multicast GEM IWTP. Types 10 and 11
++         * terminate on a VEIP: the GEM IWTPs whose service profile pointer
++         * (attribute 3) or interworking TP pointer (attribute 4) references
++         * that VEIP resolve to their GEM CTPs. Each path ends at a GEM CTP.
+          */
+         for (&(class_id, entity_id), bridge) in &self.entities {
+             if class_id != CLASS_MAC_BRIDGE_PORT_CONFIG_DATA {
+@@ -1360,6 +1385,31 @@ impl Mib {
+                     .cloned()
+                     .into_iter()
+                     .collect::<Vec<_>>(),
++                Some(10) | Some(11) => self
++                    .entities
++                    .iter()
++                    .filter(|((class_id, _), entity)| {
++                        *class_id == CLASS_GEM_INTERWORKING_TP
++                            && (entity
++                                .attributes
++                                .get(&3)
++                                .and_then(|attr| be_u16(&attr.value))
++                                == Some(pointer)
++                                || entity
++                                    .attributes
++                                    .get(&4)
++                                    .and_then(|attr| be_u16(&attr.value))
++                                    == Some(pointer))
++                    })
++                    .filter_map(|(_, entity)| {
++                        entity
++                            .attributes
++                            .get(&1)
++                            .and_then(|attr| be_u16(&attr.value))
++                    })
++                    .filter_map(|ctp_entity| unicast_by_entity.get(&ctp_entity))
++                    .cloned()
++                    .collect::<Vec<_>>(),
+                 _ => Vec::new(),
+             };
+             if !paths.is_empty() {
+@@ -1715,7 +1765,27 @@ mod tests {
+                 continue;
+             };
+             assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length]).is_some());
+-            assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length - 1]).is_none());
++            /* One byte short of the complete payload either truncates the
++             * final required attribute (rejected) or, when that attribute is
++             * a single byte starting exactly at the payload end, omits it
++             * entirely (accepted; the attribute takes its default). */
++            let (last_offset, last_length) = definition
++                .attributes
++                .iter()
++                .filter_map(|attribute| match (attribute.create, attribute.kind) {
++                    (CreateSource::Required { offset }, AttributeKind::Scalar { length }) => {
++                        Some((offset, length))
++                    }
++                    _ => None,
++                })
++                .max_by_key(|(offset, length)| offset + length)
++                .expect("OLT-created ME has a required create field");
++            assert_eq!(last_offset + last_length, length);
++            if last_offset == length - 1 {
++                assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length - 1]).is_some());
++            } else {
++                assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length - 1]).is_none());
++            }
+         }
+     }
+ 
+@@ -2220,4 +2290,157 @@ mod tests {
+             assert_eq!(entity.attributes[&4].value, vec![2]);
+         }
+     }
++
++#[test]
++    fn traffic_descriptor_create_accepts_prefix_payload() {
++        let mut mib = Mib::from_identity(&IdentityConfig::default());
++        /* The Huawei OLT on the user's line creates Traffic Descriptors
++         * carrying only CIR and PIR (8 of the 20 schema bytes); the omitted
++         * trailing attributes take their defaults instead of failing the
++         * create with a parameter error. */
++        let mut payload = Vec::new();
++        payload.extend_from_slice(&0x128a1800u32.to_be_bytes());
++        payload.extend_from_slice(&0x128a1800u32.to_be_bytes());
++        let create = Request {
++            encoding: super::super::protocol::Encoding::Baseline,
++            tci: 1,
++            message_type: 0x44,
++            action: ACTION_CREATE,
++            class_id: CLASS_TRAFFIC_DESCRIPTOR,
++            entity_id: 1,
++            attribute_mask: 0,
++            payload: &payload,
++            content: &payload,
++        };
++
++        assert_eq!(mib.dispatch(&create).result(), Some(RESULT_SUCCESS));
++        let entity = &mib.entities[&(CLASS_TRAFFIC_DESCRIPTOR, 1)];
++        assert_eq!(entity.attributes[&1].value, 0x128a1800u32.to_be_bytes());
++        assert_eq!(entity.attributes[&2].value, 0x128a1800u32.to_be_bytes());
++        assert_eq!(entity.attributes[&3].value, vec![0; 4]);
++        assert_eq!(entity.attributes[&8].value, vec![0; 1]);
++
++        /* A payload that truncates an attribute mid-way still fails. */
++        let truncated = &payload[..6];
++        let create_truncated = Request {
++            tci: 2,
++            entity_id: 2,
++            payload: truncated,
++            content: truncated,
++            ..create
++        };
++        assert_eq!(
++            mib.dispatch(&create_truncated).result(),
++            Some(RESULT_PARAMETER_ERROR)
++        );
++        assert!(!mib.entities.contains_key(&(CLASS_TRAFFIC_DESCRIPTOR, 2)));
++    }
++
++#[test]
++    fn veip_bridge_port_resolves_through_gem_iwtp() {
++        /* Mirrors the Huawei OLT on the user's line: the VEIP bridge port
++         * uses TP type 11 pointing at VEIP entity 0x0a01, and the GEM IWTP
++         * references the VEIP from its service profile pointer
++         * (attribute 3). Attribute 2 is the 1-byte interworking option. */
++        let mut mib = empty_mib();
++
++        mib.insert(
++            CLASS_TCONT,
++            0x8000,
++            ManagedEntity::default().read_write(1, 0x042cu16.to_be_bytes().to_vec()),
++        );
++        mib.insert(
++            CLASS_GEM_PORT_NETWORK_CTP,
++            0x121,
++            ManagedEntity::default()
++                .read_write(1, 0x1234u16.to_be_bytes().to_vec())
++                .read_write(2, 0x8000u16.to_be_bytes().to_vec())
++                .read_write(3, vec![3]),
++        );
++        mib.insert(
++            CLASS_GEM_INTERWORKING_TP,
++            0x221,
++            ManagedEntity::default()
++                .read_write(1, 0x121u16.to_be_bytes().to_vec())
++                .read_write(2, vec![5])
++                .read_write(3, 0x0a01u16.to_be_bytes().to_vec()),
++        );
++        mib.insert(
++            CLASS_VEIP,
++            0x0a01,
++            ManagedEntity::default().read_write(1, vec![0]),
++        );
++        mib.insert(
++            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
++            0x321,
++            ManagedEntity::default()
++                .read_write(3, vec![11])
++                .read_write(4, 0x0a01u16.to_be_bytes().to_vec()),
++        );
++
++        assert_eq!(
++            mib.provisioning_snapshot().data_paths,
++            vec![DataPathCandidate {
++                alloc_id: 0x042c,
++                gem_id: 0x1234,
++                vlan_id: DATA_PATH_VLAN_ANY,
++                pbit_mask: 0,
++                multicast: false,
++            }]
++        );
++    }
++
++#[test]
++    fn veip_bridge_port_resolves_via_interworking_tp_pointer() {
++        /* Variant: the GEM IWTP references the VEIP from attribute 4
++         * (interworking TP pointer) with attribute 3 pointing elsewhere,
++         * and the bridge port uses TP type 10. */
++        let mut mib = empty_mib();
++
++        mib.insert(
++            CLASS_TCONT,
++            0x8000,
++            ManagedEntity::default().read_write(1, 0x042cu16.to_be_bytes().to_vec()),
++        );
++        mib.insert(
++            CLASS_GEM_PORT_NETWORK_CTP,
++            0x121,
++            ManagedEntity::default()
++                .read_write(1, 0x1234u16.to_be_bytes().to_vec())
++                .read_write(2, 0x8000u16.to_be_bytes().to_vec())
++                .read_write(3, vec![3]),
++        );
++        mib.insert(
++            CLASS_GEM_INTERWORKING_TP,
++            0x221,
++            ManagedEntity::default()
++                .read_write(1, 0x121u16.to_be_bytes().to_vec())
++                .read_write(2, vec![5])
++                .read_write(3, 0x0001u16.to_be_bytes().to_vec())
++                .read_write(4, 0x0a01u16.to_be_bytes().to_vec()),
++        );
++        mib.insert(
++            CLASS_VEIP,
++            0x0a01,
++            ManagedEntity::default().read_write(1, vec![0]),
++        );
++        mib.insert(
++            CLASS_MAC_BRIDGE_PORT_CONFIG_DATA,
++            0x321,
++            ManagedEntity::default()
++                .read_write(3, vec![10])
++                .read_write(4, 0x0a01u16.to_be_bytes().to_vec()),
++        );
++
++        assert_eq!(
++            mib.provisioning_snapshot().data_paths,
++            vec![DataPathCandidate {
++                alloc_id: 0x042c,
++                gem_id: 0x1234,
++                vlan_id: DATA_PATH_VLAN_ANY,
++                pbit_mask: 0,
++                multicast: false,
++            }]
++        );
++    }
+ }
+diff --git a/airoha-pon-daemons/src/src/omci/schema.rs b/airoha-pon-daemons/src/src/omci/schema.rs
+index 1746471..0242045 100644
+--- a/airoha-pon-daemons/src/src/omci/schema.rs
++++ b/airoha-pon-daemons/src/src/omci/schema.rs
+@@ -440,6 +440,8 @@ const PRIORITY_QUEUE_ATTRIBUTES: &[AttributeDefinition] = &[
+     AttributeDefinition::read_only(1, 1),
+     AttributeDefinition::read_only(2, 2).with_default(UNUSED_U16),
+     AttributeDefinition::read_write(3, 2).with_default(&[0, 4]),
++    AttributeDefinition::read_write(4, 2),
++    AttributeDefinition::read_write(5, 2),
+     AttributeDefinition::read_write(6, 4),
+     AttributeDefinition::read_write(7, 2),
+     AttributeDefinition::read_write(8, 1).with_default(&[1]),
