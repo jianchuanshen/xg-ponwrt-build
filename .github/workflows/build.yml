@@ -249,13 +249,12 @@ jobs:
         working-directory: src
         run: |
           export CCACHE_DIR="$PWD/.ccache"
-          # The pond cargo-test step installs rustup into ~/.cargo/bin,
-          # which then shadows the OpenWrt host rust toolchain: cargo
-          # resolves to rustup's (no aarch64-musl std: "can't find
-          # crate for core", run 52912987317). Drop it from PATH so
-          # the feed rust host package provides cargo/rustc.
-          export PATH="$(echo "$PATH" | tr ':' '\n' | grep -v '/.cargo/bin' | paste -sd:)"
-          hash -r; which cargo || true
+          # Pond/ponctl compile with the runner's cargo (no OpenWrt
+          # host rust in this config). The aarch64-musl std is not
+          # guaranteed in the runner image (run 52912987317: "can't
+          # find crate for core"), so install the target explicitly.
+          rustup target add aarch64-unknown-linux-musl
+          cargo --version; rustc --print target-list >/dev/null
           make -j"$(nproc)" || make -j1 V=s
 
       - name: Manifest acceptance and hashes
