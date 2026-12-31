@@ -1,0 +1,9 @@
+#!/bin/sh
+# Ensure the baked module option survives keep-settings sysupgrade:
+# /etc/modules.conf is a conffile and an old copy could shadow the image one.
+grep -q '^options airoha-xpon rx_mbi_threshold=' /etc/modules.conf 2>/dev/null || \
+	echo 'options airoha-xpon rx_mbi_threshold=32' >> /etc/modules.conf
+# Apply to the already-loaded module too (parameter is 0644 writable).
+[ -w /sys/module/airoha_xpon/parameters/rx_mbi_threshold ] && \
+	echo 32 > /sys/module/airoha_xpon/parameters/rx_mbi_threshold
+exit 0

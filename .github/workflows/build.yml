@@ -10,7 +10,7 @@ on:
       ref_label:
         description: "label used in the artifact name"
         required: false
-        default: "rebase6-22ef18f9"
+        default: "build7-22ef18f9"
 
 jobs:
   build:
@@ -74,18 +74,43 @@ jobs:
           done
           cat ../feed-heads.txt
 
-      - name: Apply pond r8 patch to the pon_userspace feed
+      - name: Apply pond r9 patch to the pon_userspace feed
         working-directory: src
         run: |
-          # r8 = r4 (priority-queue attr 4/5 + scheduler pointer) and r6
-          # (Fix A trailing-attribute tolerance, Fix B VEIP TP 10/11
-          # resolution) ported onto userspace c5c145a5, which already
-          # merged the Huawei vendor-ME work (PR #17) from r7.
-          patch -p1 --batch -d feeds/pon_userspace < ../patches-pond/pond-r8.patch
-          grep -q '^PKG_RELEASE:=8' feeds/pon_userspace/airoha-pon-daemons/Makefile
+          # r9 = userspace PR #21 (b8418be ME332/ANI-G Test/PM/Reboot)
+          # + PR #25 (ANI-G live SFF-8472 + VID_ANY) + czghzh ME350/
+          # single-GEM/309-310 optional + r8 (r4, Fix A, Fix B VEIP).
+          patch -p1 --batch -d feeds/pon_userspace < ../patches-pond/pond-r9.patch
+          grep -q '^PKG_RELEASE:=9' feeds/pon_userspace/airoha-pon-daemons/Makefile
           grep -q 'traffic_descriptor_create_accepts_prefix_payload' feeds/pon_userspace/airoha-pon-daemons/src/src/omci/mib.rs
           grep -q 'veip_bridge_port_resolves_through_gem_iwtp' feeds/pon_userspace/airoha-pon-daemons/src/src/omci/mib.rs
-          echo "pond r8 patch applied and verified"
+          grep -q 'huawei_me_350_image_mode_supports_get_and_set' feeds/pon_userspace/airoha-pon-daemons/src/src/omci/mib.rs
+          echo "pond r9 patch applied and verified"
+
+      - name: Pond cargo test gate
+        working-directory: src/feeds/pon_userspace/airoha-pon-daemons/src
+        run: |
+          cargo test 2>&1 | tee /tmp/cargo-test.log
+          grep -qE 'test result: ok\. [0-9]+ passed; 0 failed' /tmp/cargo-test.log
+
+      - name: Apply drivers build7 patch (PR #25 + #26 + #7)
+        working-directory: src
+        run: |
+          # PR #25 PLOAM O5 regression fix, PR #26 two-stage MBI
+          # soft-reset recovery (build #7 trigger), PR #7 EN7572 BOB.
+          patch -p1 --batch -d feeds/pon_drivers < ../patches-drivers/drivers-build7.patch
+          grep -q 'static unsigned int rx_mbi_threshold = 100;' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c
+          grep -q 'TX_SYNC_READY' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-ploam.c
+          echo "drivers build7 patch applied and verified"
+
+      - name: Apply ponwrt PR patches (#158 #162 #167) and asym-pause
+        run: |
+          git -C src apply ../patches-ponwrt/ponwrt-pr158.patch
+          git -C src apply ../patches-ponwrt/ponwrt-pr162.patch
+          git -C src apply ../patches-ponwrt/ponwrt-pr167.patch
+          perl -0777 -i -pe 's/(port\@6 \{.*?full-duplex;\s*)pause;/$1asym-pause;/s' src/target/linux/airoha/dts/an7581.dtsi
+          grep -A8 'port@6' src/target/linux/airoha/dts/an7581.dtsi | grep -q 'asym-pause'
+          echo "ponwrt PR patches applied and verified"
 
       - name: Install QDMA RX stall prevention kernel patches (983/984/985)
         working-directory: src
@@ -177,6 +202,11 @@ jobs:
           done
           grep -q '^CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi=y' .config \
             || { echo "target device not selected"; fail=1; }
+          if grep -q '^CONFIG_PACKAGE_kmod-nft-fullcone=y' .config; then
+            echo "kmod-nft-fullcone must stay out (build #7 exclusion)"; fail=1
+          fi
+          grep -q '^options airoha-xpon rx_mbi_threshold=32' files/etc/modules.conf \
+            || { echo "modules.conf rx_mbi_threshold=32 missing"; fail=1; }
           if grep -q '^CONFIG_PACKAGE_.*zh-cn=y' .config; then
             echo "a zh-cn package is enabled"; fail=1
           fi
@@ -211,7 +241,10 @@ jobs:
             grep -q "^${p} " "$m" || { echo "MANIFEST MISSING: $p"; exit 1; }
           done
           if grep -q 'zh-cn' "$m"; then echo "MANIFEST contains zh-cn"; exit 1; fi
-          grep -q '^airoha-pond - 0.3.0-r8' "$m" || { echo "pond is not 0.3.0-r8 (patch not in image)"; exit 1; }
+          grep -q '^airoha-pond - 0.3.0-r9' "$m" || { echo "pond is not 0.3.0-r9 (patch not in image)"; exit 1; }
+          if grep -q '^kmod-nft-fullcone ' "$m"; then echo "MANIFEST contains kmod-nft-fullcone"; exit 1; fi
+          grep '^uhttpd ' "$m"
+          grep -qE '^uhttpd - 2026\.(11|12)\.' "$m" || { echo "uhttpd not GHSA fixed build"; exit 1; }
           echo "manifest gate PASS"
           sha256sum ./*squashfs-sysupgrade.itb ./*initramfs-recovery.itb ./*.manifest
 

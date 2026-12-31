@@ -74,3 +74,22 @@ build states exactly which feed states went into it.
   preinstalled toolchains to reach ~40 GB. A full build takes roughly
   2–3.5 h; the job cap is 350 minutes.
 - `dl/` and `.ccache` are cached between runs (10 GB cache limit).
+
+## Build #7 (2026-12-31)
+
+Triggered early by drivers PR #26 (two-stage MBI soft-reset recovery,
+real-machine verified on AN7581 + Huawei XG-PON). Same ponwrt pin
+22ef18f9 / userspace c5c145a5 / drivers bea1486f as build #6.
+
+- FullCone removed entirely: no kmod-nft-fullcone, no sonic, standard
+  masquerade (nft-fullcone global mapping misdelivers DNS across VLANs).
+- pond r9: userspace PR #21 + PR #25 + czghzh ME350/single-GEM/309-310
+  + r8 fixes; cargo test gate in CI.
+- drivers: PR #25 (PLOAM O5 regression) + PR #26 (MBI recovery) +
+  PR #7 (EN7572 BOB). rx_mbi_threshold baked to 32 via
+  overlay/etc/modules.conf (PR #26 default 100; 32 = field calibration,
+  stall gating limits false triggers).
+- ponwrt PR #158 (PPE IPv6 smac), #162 (GSW PHY polling),
+  #167 (SkyHigh NAND robust read), #159 port@6 asym-pause.
+- Gates: manifest pond r9, no fullcone, uhttpd fixed build
+  (GHSA-788h-w5m4-j5xv), modules.conf threshold line.
