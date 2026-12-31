@@ -65,6 +65,15 @@ jobs:
           }
           pin_feed pon_userspace c5c145a5dd551d78ae6384627b3257d3809ffdff
           pin_feed pon_drivers bea1486fc63c4ad4c381fb179848b64b1a64e04b
+          # Pin every other feed to the build #6 feed-heads snapshot:
+          # immortalwrt/packages later removed lang/rust, breaking the
+          # pond Makefile include (build #7 first attempt, run
+          # 52901451271). Reproducibility beats feed drift here.
+          pin_feed packages 1b1c520da8b5249c6c902e42bf6685c21c5e4d55
+          pin_feed luci 5ee584a3bab1e8766c1adc9e0aae260ee766584d
+          pin_feed routing ea8633da9c461a9bdc62a0323439d31180762e03
+          pin_feed telephony 06feffc2c154993f555b43756ef7db6dd7e58225
+          pin_feed video 55ed35b106afe87ce287fc5362509460d395a80f
           : > ../feed-heads.txt
           for d in feeds/*/; do
             name=$(basename "$d")
