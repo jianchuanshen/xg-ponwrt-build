@@ -137,6 +137,19 @@ jobs:
           ls target/linux/airoha/patches-6.18/98[345]-*.patch
           echo "QDMA RX stall patches installed and verified"
 
+      - name: Drop FullCone hard dependency from firewall4
+        working-directory: src
+        run: |
+          # ImmortalWrt firewall4 DEPENDS +kmod-nft-fullcone, so merely
+          # deselecting the package in .config is overridden by defconfig.
+          # Remove the dependency; fw4 fullcone code stays dormant with
+          # UCI fullcone off and standard masquerade is used.
+          sed -i 's/+kmod-nft-nat +kmod-nft-fullcone/+kmod-nft-nat/' package/network/config/firewall4/Makefile
+          if grep -q 'kmod-nft-fullcone' package/network/config/firewall4/Makefile; then
+            echo "firewall4 still depends on kmod-nft-fullcone"; exit 1
+          fi
+          echo "firewall4 fullcone dependency removed"
+
       - name: Apply config seed, LAN overlay and board.d default
         working-directory: src
         run: |
