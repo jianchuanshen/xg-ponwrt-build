@@ -110,9 +110,12 @@ jobs:
           patch -p1 --batch -d feeds/pon_drivers < ../patches-drivers/drivers-build7.patch
           grep -q 'static unsigned int rx_mbi_threshold = 100;' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c
           grep -q 'TX_SYNC_READY' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-ploam.c
-          echo "drivers build7 patch applied and verified"
+          # Build #8: drivers PR #27 reject unsupported PON modes.
+          patch -p1 --batch -d feeds/pon_drivers < ../patches-drivers/drivers-pr27.patch
+          grep -q 'EOPNOTSUPP' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-mode.c
+          echo "drivers build7+pr27 patches applied and verified"
 
-      - name: Apply ponwrt PR patches (#158 #162 #167 #169) and asym-pause
+      - name: Apply ponwrt PR patches (#158 #162 #167 #169 #173 #174 #176) and asym-pause
         run: |
           git -C src apply ../patches-ponwrt/ponwrt-pr158.patch
           git -C src apply ../patches-ponwrt/ponwrt-pr162.patch
@@ -124,6 +127,15 @@ jobs:
           git -C src apply ../patches-ponwrt/ponwrt-pr169.patch
           grep -q 'airoha_gdm_tx_chan_disable_and_drain' \
             src/target/linux/airoha/patches-6.18/999-98-*.patch
+          # Build #8 extras (wuziwei batch, HG5585F-CT verified):
+          # #174 PPE dual-instance MTU/UPDMEM sync (lan1 downlink),
+          # #173 RXCSUM wiring, #176 firewall4 TUN exclusion.
+          git -C src apply ../patches-ponwrt/ponwrt-pr173.patch
+          git -C src apply ../patches-ponwrt/ponwrt-pr174.patch
+          git -C src apply ../patches-ponwrt/ponwrt-pr176.patch
+          grep -q 'NETIF_F_RXCSUM' src/target/linux/airoha/patches-6.18/952-*.patch
+          grep -q 'num_ppe' src/target/linux/airoha/patches-6.18/998-15-*.patch
+          grep -q '65534' src/package/network/config/firewall4/patches/003-*.patch
           perl -0777 -i -pe 's/(port\@6 \{.*?full-duplex;\s*)pause;/$1asym-pause;/s' src/target/linux/airoha/dts/an7581.dtsi
           grep -A8 'port@6' src/target/linux/airoha/dts/an7581.dtsi | grep -q 'asym-pause'
           echo "ponwrt PR patches applied and verified"
