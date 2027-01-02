@@ -1,0 +1,49 @@
+#!/bin/sh /etc/rc.common
+# Build #8: lan1 (EN8811H/GDM4) boot self-heal.
+# Known family: ponwrt #131/#25 lan1 link up but RX dead after boot,
+# cleared by one ip link down/up bounce. Safe only with PR #169
+# GDM3/4 MBI TX deadlock fix in this build. Runs once at boot,
+# only when lan1 has carrier; no carrier = no action.
+START=99
+USE_PROCD=0
+
+rx_packets() {
+	cat /sys/class/net/lan1/statistics/rx_packets 2>/dev/null || echo 0
+}
+
+bounce() {
+	logger -t lan1fix "bouncing lan1 (attempt $1)"
+	ip link set lan1 down
+	sleep 2
+	ip link set lan1 up
+}
+
+start() {
+	# Wait up to 60s for lan1 carrier (peer may negotiate slowly).
+	i=0
+	while [ $i -lt 30 ]; do
+		[ "$(cat /sys/class/net/lan1/carrier 2>/dev/null)" = "1" ] && break
+		sleep 2
+		i=$((i + 1))
+	done
+	if [ "$(cat /sys/class/net/lan1/carrier 2>/dev/null)" != "1" ]; then
+		logger -t lan1fix "lan1 no carrier, skipping bounce"
+		return 0
+	fi
+	# Let the link settle, then bounce once and verify RX grows.
+	sleep 5
+	before=$(rx_packets)
+	bounce 1
+	sleep 8
+	after=$(rx_packets)
+	if [ "$after" -gt "$before" ] 2>/dev/null; then
+		logger -t lan1fix "lan1 RX ok after bounce ($before -> $after)"
+		return 0
+	fi
+	logger -t lan1fix "lan1 RX not growing ($before -> $after), retrying once"
+	before=$after
+	bounce 2
+	sleep 8
+	after=$(rx_packets)
+	logger -t lan1fix "lan1 RX after retry: $before -> $after"
+}
