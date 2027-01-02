@@ -10,7 +10,7 @@ on:
       ref_label:
         description: "label used in the artifact name"
         required: false
-        default: "build7-22ef18f9"
+        default: "build8-22ef18f9"
 
 jobs:
   build:
@@ -112,11 +112,18 @@ jobs:
           grep -q 'TX_SYNC_READY' feeds/pon_drivers/airoha-xpon/src/airoha-xpon-ploam.c
           echo "drivers build7 patch applied and verified"
 
-      - name: Apply ponwrt PR patches (#158 #162 #167) and asym-pause
+      - name: Apply ponwrt PR patches (#158 #162 #167 #169) and asym-pause
         run: |
           git -C src apply ../patches-ponwrt/ponwrt-pr158.patch
           git -C src apply ../patches-ponwrt/ponwrt-pr162.patch
           git -C src apply ../patches-ponwrt/ponwrt-pr167.patch
+          # Build #8: PR #169 GDM3/4 MBI TX deadlock fix (999-98,
+          # squashed from the PR mailbox 2 commits). Makes lan1
+          # link down/up safe under traffic, which the lan1fix
+          # boot bounce relies on.
+          git -C src apply ../patches-ponwrt/ponwrt-pr169.patch
+          grep -q 'airoha_gdm_tx_chan_disable_and_drain' \
+            src/target/linux/airoha/patches-6.18/999-98-*.patch
           perl -0777 -i -pe 's/(port\@6 \{.*?full-duplex;\s*)pause;/$1asym-pause;/s' src/target/linux/airoha/dts/an7581.dtsi
           grep -A8 'port@6' src/target/linux/airoha/dts/an7581.dtsi | grep -q 'asym-pause'
           echo "ponwrt PR patches applied and verified"
@@ -171,6 +178,12 @@ jobs:
           sed -i "s/192.168.63.1/${{ matrix.lan_ip }}/g" files/etc/uci-defaults/99-lan-ip
           grep -n "${{ matrix.lan_ip }}" files/etc/uci-defaults/99-lan-ip
           chmod +x files/usr/libexec/xg-console
+          # Build #8 lan1 boot self-heal: init script + rc.d symlink
+          # baked into the image so it also runs on keep-config
+          # sysupgrade (uci-defaults alone would not be enough).
+          chmod +x files/etc/init.d/lan1fix
+          mkdir -p files/etc/rc.d
+          ln -sf ../init.d/lan1fix files/etc/rc.d/S99lan1fix
           # LAN default, mechanism 1 of 2 (board.d): the an7581 02_network
           # sets no lan ipaddr at all, so inject one for the Nokia boards.
           # (The old sed targeted the first 02_network under target/airoha,
@@ -211,6 +224,18 @@ jobs:
           if grep -q '"write"' files/usr/share/rpcd/acl.d/luci-app-xg-console.json; then echo "acl.d must be read-only"; fail=1; fi
           sh -n files/usr/libexec/xg-console || { echo "xg-console shell syntax error"; fail=1; }
           [ "$fail" -eq 0 ] && echo "xg-console gate PASS" || exit 1
+
+      - name: Build8 lan1fix gate
+        working-directory: src
+        run: |
+          fail=0
+          [ -x files/etc/init.d/lan1fix ] || { echo "lan1fix missing/not executable"; fail=1; }
+          [ -L files/etc/rc.d/S99lan1fix ] || { echo "S99lan1fix symlink missing"; fail=1; }
+          sh -n files/etc/init.d/lan1fix || { echo "lan1fix shell syntax error"; fail=1; }
+          grep -q 'START=99' files/etc/init.d/lan1fix || { echo "lan1fix START != 99"; fail=1; }
+          grep -q 'no carrier, skipping' files/etc/init.d/lan1fix || { echo "lan1fix carrier guard missing"; fail=1; }
+          ls target/linux/airoha/patches-6.18/999-98-*.patch >/dev/null || { echo "999-98 PR169 patch missing"; fail=1; }
+          [ "$fail" -eq 0 ] && echo "build8 lan1fix gate PASS" || exit 1
 
       - name: Config acceptance gate (must-stay-=y set)
         working-directory: src
