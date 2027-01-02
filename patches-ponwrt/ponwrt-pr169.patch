@@ -1,6 +1,5 @@
 diff --git a/target/linux/airoha/patches-6.18/999-98-net-airoha-prevent-GDM3-4-MBI-TX-deadlock-on-link-down.patch b/target/linux/airoha/patches-6.18/999-98-net-airoha-prevent-GDM3-4-MBI-TX-deadlock-on-link-down.patch
 new file mode 100644
-index 0000000..56ec7d7
 --- /dev/null
 +++ b/target/linux/airoha/patches-6.18/999-98-net-airoha-prevent-GDM3-4-MBI-TX-deadlock-on-link-down.patch
 @@ -0,0 +1,272 @@
