@@ -1,7 +1,7 @@
-diff --git a/target/linux/airoha/patches-6.18/998-15-net-airoha-ppe-sync-mtu-and-updmem-across-all-ppes.patch b/target/linux/airoha/patches-6.18/998-15-net-airoha-ppe-sync-mtu-and-updmem-across-all-ppes.patch
+diff --git a/target/linux/airoha/patches-6.18/999-07-net-airoha-ppe-sync-mtu-and-updmem-across-all-ppes.patch b/target/linux/airoha/patches-6.18/999-07-net-airoha-ppe-sync-mtu-and-updmem-across-all-ppes.patch
 new file mode 100644
 --- /dev/null
-+++ b/target/linux/airoha/patches-6.18/998-15-net-airoha-ppe-sync-mtu-and-updmem-across-all-ppes.patch
++++ b/target/linux/airoha/patches-6.18/999-07-net-airoha-ppe-sync-mtu-and-updmem-across-all-ppes.patch
 @@ -0,0 +1,82 @@
 +From: sleepywzw <35966556+wuziwei@users.noreply.github.com>
 +Subject: [PATCH] net: airoha: ppe: sync egress MTU and UPDMEM SMAC table across all PPEs
