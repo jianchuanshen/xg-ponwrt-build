@@ -1,11 +1,12 @@
 #!/bin/sh /etc/rc.common
-# Build #8: lan1 (EN8811H/GDM4) boot self-heal.
+# Build #9: lan1 (EN8811H/GDM4) boot self-heal.
 # Known family: ponwrt #131/#25 lan1 link up but RX dead after boot,
 # cleared by one ip link down/up bounce. Safe only with PR #169
 # GDM3/4 MBI TX deadlock fix in this build. Runs once at boot,
 # only when lan1 has carrier; no carrier = no action.
 START=99
-USE_PROCD=0
+# NOTE: do NOT set USE_PROCD (even =0): rc.common treats any non-empty
+# value as procd mode and overrides start(), so this script never runs.
 
 rx_packets() {
 	cat /sys/class/net/lan1/statistics/rx_packets 2>/dev/null || echo 0
